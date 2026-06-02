@@ -1,0 +1,89 @@
+// FileVault data model.
+//
+// Design notes:
+// - Folders self-reference via parentId to model an arbitrary-depth tree.
+// - Soft deletes use a nullable `deletedAt`. All read queries filter on
+//   `deletedAt: null`, so deleted rows never appear in any listing.
+//   Folder deletes recurse in the service layer, stamping the same timestamp
+//   on the folder, every descendant folder and every contained file.
+// - Files carry a `status` (PENDING -> READY). A row is created at `init` time
+//   in PENDING and only flipped to READY by `complete` after the server
+//   verifies the object exists in storage. Because the DB row (and its
+//   storageKey) is created up front, there is no race between init/complete.
+// - Share tokens live in their own table with an `expiresAt`. Expiry is
+//   enforced in the WHERE clause (expiresAt > now()), not in app code.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+
+  files   File[]
+  folders Folder[]
+  shares  Share[]
+}
+
+model Folder {
+  id        String    @id @default(cuid())
+  name      String
+  ownerId   String
+  parentId  String?
+  deletedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  owner    User     @relation(fields: [ownerId], references: [id])
+  parent   Folder?  @relation("FolderChildren", fields: [parentId], references: [id])
+  children Folder[] @relation("FolderChildren")
+  files    File[]
+
+  @@index([ownerId, parentId, deletedAt])
+}
+
+enum FileStatus {
+  PENDING
+  READY
+}
+
+model File {
+  id          String     @id @default(cuid())
+  name        String
+  size        Int
+  contentType String
+  storageKey  String     @unique
+  status      FileStatus @default(PENDING)
+  ownerId     String
+  folderId    String?
+  deletedAt   DateTime?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  owner  User    @relation(fields: [ownerId], references: [id])
+  folder Folder? @relation(fields: [folderId], references: [id])
+  shares Share[]
+
+  @@index([ownerId, folderId, deletedAt, status])
+}
+
+model Share {
+  token     String   @id
+  fileId    String
+  ownerId   String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  file  File @relation(fields: [fileId], references: [id])
+  owner User @relation(fields: [ownerId], references: [id])
+
+  @@index([fileId, expiresAt])
+}
